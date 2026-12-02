@@ -135,6 +135,7 @@ GameObject:
   - component: {fileID: 519420031}
   - component: {fileID: 519420029}
   - component: {fileID: 519420030}
+  - component: {fileID: 519420033}
   m_Layer: 0
   m_Name: Main Camera
   m_TagString: MainCamera
@@ -350,3 +351,40 @@ Transform:
   m_Father: {fileID: 0}
   m_RootOrder: 1
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+
+--- !u!114 &519420033
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 519420028}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: cd96307934cc417d88ddfa3eaf516bf0, type: 3}
+  m_Name:
+  m_EditorClassIdentifier: Assembly-CSharp::OrbitHop.OrbitHopGame
+  viewWidth: 9
+  courseSeed: 0
+  cameraFollowOffset: 1.65
+  orbitPeriod: 3.2
+  jumpSpeed: 9
+  gravity: 10
+  airLimit: 2
+  attractionRange: 0.9
+  attractionStrength: 2.5
+  speedStages:
+  - height: 0
+    multiplier: 1
+  - height: 5
+    multiplier: 1.1
+  - height: 12
+    multiplier: 1.2
+  - height: 20
+    multiplier: 1.3
+  - height: 30
+    multiplier: 1.45
+  - height: 45
+    multiplier: 1.6
+  - height: 65
+    multiplier: 1.75
