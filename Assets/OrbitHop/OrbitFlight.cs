@@ -8,7 +8,7 @@ namespace OrbitHop
     {
         public readonly Vector2 Center;
         public readonly float Radius;
-        public readonly int Palette;
+        public int Palette;
         public GameObject View;
 
         public Planet(float x, float y, float radius, int palette)
@@ -16,6 +16,56 @@ namespace OrbitHop
             Center = new Vector2(x, y);
             Radius = radius;
             Palette = palette;
+        }
+    }
+
+    internal sealed class StarGate
+    {
+        public const float SpriteRingRadius = .78f;
+        public const float FlashExpansion = .08f;
+
+        // GatePixel is transparent beyond normalized radius 1, even during a flash.
+        public static float VisualExtent(float radius) => radius * (1 + FlashExpansion) / SpriteRingRadius;
+
+        public readonly Vector2 Center;
+        public readonly float Radius;
+        public readonly float PickupRadius;
+        public SpriteRenderer View;
+        public bool Collected;
+        public float CollectedFlashUntil;
+
+        public StarGate(Vector2 center, float radius, float pickupRadius)
+        {
+            Center = center;
+            Radius = radius;
+            PickupRadius = pickupRadius;
+        }
+    }
+
+    internal static class OrbitArc
+    {
+        private const float Turn = 2 * Mathf.PI;
+
+        public static bool Touches(Planet planet, float startAngle, float sweep, Vector2 start, Vector2 end, StarGate gate)
+        {
+            Vector2 toGate = gate.Center - planet.Center;
+            float distance = toGate.magnitude;
+            if (Mathf.Abs(distance - planet.Radius) > gate.PickupRadius)
+                return false;
+
+            // Endpoints cover arcs that run out before reaching the radially closest point.
+            float pickupSquared = gate.PickupRadius * gate.PickupRadius;
+            if ((gate.Center - start).sqrMagnitude <= pickupSquared || (gate.Center - end).sqrMagnitude <= pickupSquared)
+                return true;
+
+            float travel = Mathf.Abs(sweep);
+            if (travel == 0)
+                return false;
+            if (travel >= Turn)
+                return true;
+            float closestAngle = Mathf.Atan2(toGate.y, toGate.x);
+            float toClosest = Mathf.Repeat((closestAngle - startAngle) * Mathf.Sign(sweep), Turn);
+            return toClosest <= travel;
         }
     }
 
@@ -101,15 +151,35 @@ namespace OrbitHop
         public Vector2 Velocity(double time) => At(time).Velocity;
         public float Peak(double time) => At(time).Peak;
 
-        private Sample At(double time)
+        public bool Crosses(Vector2 center, float radius, double from, double to)
+        {
+            if (to <= from)
+                return false;
+
+            float squaredRadius = radius * radius;
+            Vector2 start = Position(from);
+            for (int i = SampleAtOrBefore(from) + 1; i < samples.Count && samples[i].Time < to; i++)
+            {
+                Vector2 end = samples[i].Position;
+                if (SegmentDistanceSquared(start, end, center) <= squaredRadius)
+                    return true;
+                start = end;
+            }
+            return SegmentDistanceSquared(start, Position(to), center) <= squaredRadius;
+        }
+
+        private static float SegmentDistanceSquared(Vector2 start, Vector2 end, Vector2 point)
+        {
+            Vector2 delta = end - start;
+            float length = delta.sqrMagnitude;
+            float at = length > 0 ? Mathf.Clamp01(Vector2.Dot(point - start, delta) / length) : 0;
+            return (point - (start + delta * at)).sqrMagnitude;
+        }
+
+        private int SampleAtOrBefore(double time)
         {
             int low = 0;
-            int high = samples.Count - 1;
-            if (time <= 0 || high == 0)
-                return samples[0];
-            if (time >= samples[high].Time)
-                return samples[high];
-
+            int high = samples.Count;
             while (high - low > 1)
             {
                 int middle = (low + high) / 2;
@@ -118,9 +188,17 @@ namespace OrbitHop
                 else
                     high = middle;
             }
+            return low;
+        }
+
+        private Sample At(double time)
+        {
+            int low = SampleAtOrBefore(time);
+            if (time <= 0 || low == samples.Count - 1)
+                return samples[low];
 
             Sample from = samples[low];
-            Sample to = samples[high];
+            Sample to = samples[low + 1];
             float blend = (float)((time - from.Time) / (to.Time - from.Time));
             Vector2 position = Vector2.LerpUnclamped(from.Position, to.Position, blend);
             return new Sample(time, position, Vector2.LerpUnclamped(from.Velocity, to.Velocity, blend),
@@ -146,6 +224,15 @@ namespace OrbitHop
             this.gravity = gravity;
             this.attractionStrength = Mathf.Max(0, attractionStrength);
             AttractionRange = this.attractionStrength > 0 ? Mathf.Max(0, attractionRange) : 0;
+        }
+
+        public float UpperFlightHeight(Planet source, float limit)
+        {
+            float upwardAcceleration = (AttractionRange > 0 ? attractionStrength : 0) - gravity;
+            float time = upwardAcceleration < 0 ? Mathf.Min(limit, -jumpSpeed / upwardAcceleration) : limit;
+            // Include one integration step of headroom for the swept launch segment.
+            return source.Center.y + source.Radius + jumpSpeed * (time + (float)Step) +
+                .5f * upwardAcceleration * time * time;
         }
 
         public FlightResult Trace(Planet source, float angle, int direction, IReadOnlyList<Planet> planets,

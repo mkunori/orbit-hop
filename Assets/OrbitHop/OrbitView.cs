@@ -4,8 +4,16 @@ using UnityEngine;
 
 namespace OrbitHop
 {
+    internal enum RetryChoice
+    {
+        None,
+        SameCourse,
+        NewCourse
+    }
+
     internal sealed class OrbitView : IDisposable
     {
+        public const float GateFlashSeconds = .26f;
         private const int GuideDots = 11;
         private const double FirstDotTime = .052;
         private const double DotInterval = .040;
@@ -15,6 +23,7 @@ namespace OrbitHop
         private static readonly Color Paper = new(.92f, .96f, 1f);
         private static readonly Color Muted = new(.62f, .73f, .88f);
         private static readonly Color Mint = new(.49f, .95f, .85f);
+        private static readonly Color Gold = new(1f, .78f, .29f);
         private static readonly Color Orange = new(1f, .56f, .26f);
         private readonly List<UnityEngine.Object> assets = new();
         private readonly Transform root;
@@ -28,6 +37,8 @@ namespace OrbitHop
         private readonly SpriteRenderer[] trail = new SpriteRenderer[16];
         private readonly Vector2[] trailPositions = new Vector2[16];
         private readonly SpriteRenderer landingRing;
+        private Sprite gateSprite;
+        private readonly Font hudFont;
         private readonly float width;
         private readonly float height;
         private int trailCount;
@@ -38,8 +49,9 @@ namespace OrbitHop
         private GUIStyle center;
         private GUIStyle right;
 
-        public OrbitView(Transform camera, float width, float halfHeight)
+        public OrbitView(Transform camera, float width, float halfHeight, Font hudFont)
         {
+            this.hudFont = hudFont;
             this.width = width;
             height = halfHeight * 2;
             root = new GameObject("Orbit Hop world").transform;
@@ -102,6 +114,32 @@ namespace OrbitHop
             renderer.transform.position = planet.Center;
             renderer.transform.localScale = Vector3.one * (2 * planet.Radius / .78f);
             return renderer.gameObject;
+        }
+
+        public void DrawGate(StarGate gate)
+        {
+            if (gate.View == null)
+            {
+                gateSprite ??= CreateSprite(96, 96, new Vector2(.5f, .5f), GatePixel);
+                gate.View = MakeSprite("Star gate", gateSprite, 2);
+                gate.View.transform.position = gate.Center;
+            }
+
+            float flash = Mathf.Clamp01((gate.CollectedFlashUntil - Time.unscaledTime) / GateFlashSeconds);
+            gate.View.transform.localScale = Vector3.one * (2 * gate.Radius / StarGate.SpriteRingRadius) * (1 + StarGate.FlashExpansion * flash);
+            gate.View.color = gate.Collected
+                ? Color.Lerp(new Color(.65f, .65f, .65f, .31f), Color.white, flash)
+                : new Color(1, .83f, .47f);
+        }
+
+        private static Color GatePixel(float x, float y)
+        {
+            float radius = new Vector2(x, y).magnitude;
+            float ring = Cover(Mathf.Abs(radius - StarGate.SpriteRingRadius) - .052f, .04f);
+            float spoke = Mathf.Abs(Mathf.Repeat(Mathf.Atan2(x, y) / (2 * Mathf.PI) * 5 + .5f, 1) - .5f) * 2;
+            float star = Cover(radius - Mathf.Lerp(.45f, .19f, spoke), .045f);
+            float glow = Cover(Mathf.Abs(radius - StarGate.SpriteRingRadius) - .11f, .15f) * .28f;
+            return new Color(1, Mathf.Lerp(.85f, 1, star), Mathf.Lerp(.32f, .84f, star), Mathf.Max(star, Mathf.Max(ring, glow)));
         }
 
         public void ResetEffects()
@@ -192,12 +230,12 @@ namespace OrbitHop
             }
         }
 
-        public void DrawHud(Rect board, Rect safe, float height, float speed, float air,
-            bool showControls, string endReason, float best)
+        public void DrawHud(Rect board, Rect safe, float height, float speed, int? stars, float air,
+            bool showControls, string endReason, float best, float? bestLine, float previousBest, float bestFlash)
         {
             if (left == null)
             {
-                left = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleLeft };
+                left = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleLeft, font = hudFont };
                 center = new GUIStyle(left) { alignment = TextAnchor.MiddleCenter };
                 right = new GUIStyle(left) { alignment = TextAnchor.MiddleRight };
             }
@@ -212,7 +250,7 @@ namespace OrbitHop
             Fill(new Rect(board.x, top, 1, board.height), new Color(.21f, .30f, .47f));
             Fill(new Rect(board.xMax - 1, top, 1, board.height), new Color(.21f, .30f, .47f));
 
-            float size = board.width / 400;
+            float size = board.width / DesignWidth;
             float leftEdge = Mathf.Clamp(safe.xMin, board.xMin, board.xMax) - board.xMin;
             float rightEdge = board.xMax - Mathf.Clamp(safe.xMax, board.xMin, board.xMax);
             float topInset = Mathf.Max(0, Screen.height - safe.yMax - top);
@@ -221,16 +259,26 @@ namespace OrbitHop
             Matrix4x4 matrix = GUI.matrix;
             GUI.matrix = matrix * Matrix4x4.TRS(new Vector3(board.x, top, 0), Quaternion.identity, new Vector3(size, size, 1));
 
-            const float w = 400;
+            const float w = DesignWidth;
             float h = board.height / size;
             float x = 23 + leftEdge / size;
             float xRight = w - 23 - rightEdge / size;
             float y = 16 + topInset / size;
+            if (endReason == null && bestLine is >= 0 and <= 1)
+                DrawBestLine(x, xRight, h, y, h * bestLine.Value, previousBest, bestFlash);
+
             Fill(new Rect(x, y + 12, 3, 21), Mint);
             Label(new Rect(x + 12, y, 172, 32), "ORBIT HOP", left, 22, Paper, true);
-            Label(new Rect(x + 12, y + 30, 150, 18), $"{speed:0.00}× SPEED", left, 12, Muted);
+            Label(new Rect(x + 12, y + 30, 150, 18), $"速度 {speed:0.00}×", left, 12, Muted);
             Label(new Rect(xRight - 145, y - 1, 145, 38), Meters(height), right, 28, Paper, true);
-            Label(new Rect(xRight - 128, y + 30, 128, 18), "ALTITUDE", right, 12, Muted);
+            if (stars.HasValue)
+                Label(new Rect(xRight - 140, y + 30, 140, 18), $"星 {stars.Value}", right, 12, Gold, true);
+            if (bestFlash > 0 && endReason == null)
+            {
+                float alpha = Mathf.Clamp01(bestFlash * 3);
+                Fill(new Rect(136, y + 66, 128, 23), new Color(.095f, .076f, .034f, .92f * alpha));
+                Label(new Rect(136, y + 66, 128, 23), "自己ベスト更新", center, 13, new Color(1, .84f, .38f, alpha), true);
+            }
             Fill(new Rect(x, y + 56, xRight - x, 1), new Color(.46f, .64f, .84f, .37f));
             if (air >= 0)
                 Fill(new Rect(x, y + 56, (xRight - x) * Mathf.Clamp01(air), 2), Color.Lerp(Orange, Mint, air));
@@ -239,32 +287,79 @@ namespace OrbitHop
             {
                 float helpY = h - 93 - bottomInset / size;
                 Fill(new Rect(68, helpY, 264, 58), new Color(.029f, .050f, .12f, .94f));
-                Label(new Rect(68, helpY + 5, 264, 26), "TAP / CLICK / SPACE", center, 17, Mint, true);
-                Label(new Rect(68, helpY + 30, 264, 20), "Jump along the dotted path", center, 13, Paper);
+                Label(new Rect(68, helpY + 5, 264, 26), "タップ・クリック・Spaceでジャンプ", center, 14, Mint, true);
+                Label(new Rect(68, helpY + 30, 264, 20), "点線を目安に飛ぼう", center, 13, Paper);
             }
 
             for (int i = 0; i < 27; i++)
                 Fill(new Rect(6 + i * 15, h - 5, 8, 1), new Color(1, .43f, .27f, .65f));
 
             if (endReason != null)
-                DrawResult(h, endReason, height, best);
+                DrawResult(board, safe, h, endReason, height, best, stars);
 
             GUI.matrix = matrix;
 
         }
 
-        private void DrawResult(float height, string reason, float score, float best)
+        private void DrawBestLine(float x, float rightEdge, float h, float hudTop, float line, float previousBest, float flash)
         {
-            Fill(new Rect(0, 0, 400, height), new Color(.014f, .021f, .060f, .74f));
-            float y = (height - 266) / 2;
-            Fill(new Rect(28, y, 344, 266), Ink);
-            Fill(new Rect(28, y, 344, 2), Mint);
-            Label(new Rect(42, y + 20, 316, 23), "RUN COMPLETE", center, 15, Mint, true);
-            Label(new Rect(42, y + 46, 316, 69), Meters(score), center, 58, Paper, true);
-            Label(new Rect(42, y + 121, 316, 23), reason, center, 15, Orange, true);
-            Label(new Rect(42, y + 151, 316, 24), $"PERSONAL BEST   {Meters(best)}", center, 15, Muted);
-            Fill(new Rect(54, y + 195, 292, 45), Mint);
-            Label(new Rect(54, y + 195, 292, 45), "TAP / CLICK / SPACE TO RETRY", center, 15, Ink, true);
+            var tint = new Color(.69f, .85f, 1, .35f + .47f * flash);
+            Fill(new Rect(x, line, rightEdge - x, 1 + flash), tint);
+            float labelY = line > h - 27 ? line - 23 : line + 3;
+            if (labelY > hudTop + 58)
+            {
+                var tag = new Rect(x, labelY, 132, 20);
+                Fill(tag, new Color(.035f, .058f, .125f, .9f));
+                Label(new Rect(tag.x + 5, tag.y, tag.width - 5, tag.height), $"ベスト {Meters(previousBest)}", left, 12, Paper, true);
+            }
+        }
+
+        private const float DesignWidth = 400;
+
+        private static (Rect card, Rect retry, Rect fresh) ResultLayout(Rect board, Rect safe, bool showStars)
+        {
+            float scale = board.width / DesignWidth;
+            float left = (Mathf.Clamp(safe.xMin, board.xMin, board.xMax) - board.xMin) / scale;
+            float right = (Mathf.Clamp(safe.xMax, board.xMin, board.xMax) - board.xMin) / scale;
+            float top = (board.yMax - Mathf.Clamp(safe.yMax, board.yMin, board.yMax)) / scale;
+            float bottom = (board.yMax - Mathf.Clamp(safe.yMin, board.yMin, board.yMax)) / scale;
+            float starRow = showStars ? 28 : 0;
+            float cardHeight = 328 + starRow;
+            var card = new Rect(left + 23, (top + bottom - cardHeight) / 2, right - left - 46, cardHeight);
+            var retry = new Rect(card.x + 20, card.y + 174 + starRow, card.width - 40, 56);
+            var fresh = new Rect(retry.x, retry.yMax + 9, retry.width, 56);
+            return (card, retry, fresh);
+        }
+
+        public static RetryChoice ResultChoiceAt(Rect board, Rect safe, Vector2 pointer, bool showStars)
+        {
+            float scale = board.width / DesignWidth;
+            var local = new Vector2((pointer.x - board.xMin) / scale, (board.yMax - pointer.y) / scale);
+            var layout = ResultLayout(board, safe, showStars);
+            if (layout.retry.Contains(local))
+                return RetryChoice.SameCourse;
+            return layout.fresh.Contains(local) ? RetryChoice.NewCourse : RetryChoice.None;
+        }
+
+        private void DrawResult(Rect board, Rect safe, float height, string reason, float score, float best, int? stars)
+        {
+            Fill(new Rect(0, 0, DesignWidth, height), new Color(.014f, .021f, .060f, .74f));
+            var layout = ResultLayout(board, safe, stars.HasValue);
+            Rect card = layout.card;
+            float y = card.y;
+            Fill(card, Ink);
+            Fill(new Rect(card.x, y, card.width, 2), Mint);
+            Label(new Rect(card.x, y + 14, card.width, 23), "チャレンジ終了", center, 15, Mint, true);
+            Label(new Rect(card.x, y + 40, card.width, 63), Meters(score), center, 55, Paper, true);
+            Label(new Rect(card.x, y + 108, card.width, 19), reason, center, 13, Orange, true);
+            Label(new Rect(card.x, y + 136, card.width, 20), $"自己ベスト  {Meters(best)}", center, 15, Muted);
+            if (stars.HasValue)
+                Label(new Rect(card.x, y + 162, card.width, 20), $"獲得した星  {stars.Value}個", center, 14, Gold, true);
+            Fill(layout.retry, Mint);
+            Label(layout.retry, "もう一度", center, 17, Ink, true);
+            Fill(layout.fresh, new Color(.14f, .22f, .38f));
+            Label(layout.fresh, "新しいコース", center, 17, Paper, true);
+            Label(new Rect(card.x, card.yMax - 29, card.width, 19), "Spaceでもう一度", center, 12, Muted);
         }
 
         private static string Meters(float height) => $"{Mathf.FloorToInt(height)} m";

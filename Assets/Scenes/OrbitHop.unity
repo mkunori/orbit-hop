@@ -373,6 +373,11 @@ MonoBehaviour:
   airLimit: 2
   attractionRange: 0.9
   attractionStrength: 2.5
+  enableStarGates: 0
+  gateRadius: 0.27
+  gatePickupRadius: 0.42
+  gateSectionInterval: 3
+  hudFont: {fileID: 12800000, guid: f5e442922d3b49b68d889442a1d5b813, type: 3}
   speedStages:
   - height: 0
     multiplier: 1

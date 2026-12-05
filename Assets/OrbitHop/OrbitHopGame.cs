@@ -10,6 +10,7 @@ namespace OrbitHop
         private const string BestKey = "OrbitHop.BestHeight";
         private const float BoardAspect = 9f / 16;
         private const int GuidedJumps = 5;
+        private const float BestFlashSeconds = 1.25f;
         private const float Turn = 2 * Mathf.PI;
 
         [Header("World (1 unit = 1 m)")]
@@ -26,6 +27,15 @@ namespace OrbitHop
         [Header("Planet attraction while airborne")]
         [SerializeField, Min(0)] private float attractionRange = .9f;
         [SerializeField, Min(0)] private float attractionStrength = 2.5f;
+
+        [Header("Star gates")]
+        [SerializeField] private bool enableStarGates = false;
+        [SerializeField, Min(0)] private float gateRadius = .27f;
+        [SerializeField, Min(0)] private float gatePickupRadius = .42f;
+        [SerializeField, Min(1)] private int gateSectionInterval = 3;
+
+        [Header("Interface")]
+        [SerializeField] private Font hudFont = null;
 
         [System.Serializable]
         private struct SpeedStage
@@ -68,6 +78,13 @@ namespace OrbitHop
         private float highest;
         private float cameraY;
         private float best;
+        private float previousBest;
+        private float bestFlashUntil;
+        private bool hadBest;
+        private bool showBestLine;
+        private bool beatDisplayedBest;
+        private int activeSeed;
+        private int stars;
         private bool airborne;
         private bool endsAtFallLine;
         private bool showControls;
@@ -85,22 +102,44 @@ namespace OrbitHop
             gameplayCamera = GetComponent<Camera>();
             gameplayCamera.orthographic = true;
             gameplayCamera.backgroundColor = new Color(.015f, .023f, .058f);
-            view = new OrbitView(transform, viewWidth, HalfHeight);
+            view = new OrbitView(transform, viewWidth, HalfHeight, hudFont);
             best = PlayerPrefs.GetFloat(BestKey);
+            hadBest = PlayerPrefs.HasKey(BestKey);
             Resize();
-            ResetRun();
+            ResetRun(courseSeed == 0 ? NewSeed() : courseSeed);
         }
 
-        private void ResetRun()
+        private int NewSeed()
+        {
+            // System.Random gives positive and negative seeds of the same magnitude the same layout.
+            int previousMagnitude = activeSeed == int.MinValue ? int.MaxValue : System.Math.Abs(activeSeed);
+            int seed;
+            do
+                seed = System.Guid.NewGuid().GetHashCode() & int.MaxValue;
+            while (seed == 0 || seed == previousMagnitude);
+            return seed;
+        }
+
+        private void ResetRun(int seed)
         {
             if (course != null)
+            {
                 foreach (Planet oldPlanet in course.Planets)
                     Destroy(oldPlanet.View);
+                foreach (StarGate gate in course.Gates)
+                    if (gate.View != null)
+                        Destroy(gate.View.gameObject);
+            }
 
-            // A nonzero seed repeats the same sequence on every retry.
-            int seed = courseSeed == 0 ? System.Guid.NewGuid().GetHashCode() : courseSeed;
+            activeSeed = seed;
+            stars = 0;
+            previousBest = best;
+            showBestLine = hadBest;
+            beatDisplayedBest = false;
+            bestFlashUntil = 0;
             physics = new FlightPhysics(jumpSpeed, gravity, attractionRange, attractionStrength);
-            course = new Course(seed, viewWidth, physics, airLimit, cameraFollowOffset, HalfHeight);
+            course = new Course(seed, viewWidth, physics, airLimit, cameraFollowOffset, HalfHeight,
+                enableStarGates ? gateRadius : 0, gatePickupRadius, gateSectionInterval);
             planet = course.Planets[0];
             angle = -60 * Mathf.Deg2Rad;
             direction = 1;
@@ -144,15 +183,22 @@ namespace OrbitHop
             if (lastWidth != Screen.width || lastHeight != Screen.height)
                 Resize();
 
-            bool pressed = ReadPress();
+            var (space, pointer) = ReadPress();
             if (endReason != null)
             {
-                if (pressed)
-                    ResetRun();
+                // Repaint only draws the buttons. This is the sole consumer of press edges.
+                if (space)
+                    ResetRun(activeSeed);
+                else if (pointer.HasValue)
+                {
+                    RetryChoice choice = OrbitView.ResultChoiceAt(boardPixels, Screen.safeArea, pointer.Value, course.StarsEnabled);
+                    if (choice != RetryChoice.None)
+                        ResetRun(choice == RetryChoice.SameCourse ? activeSeed : NewSeed());
+                }
                 return;
             }
 
-            if (pressed && !airborne)
+            if ((space || pointer.HasValue) && !airborne)
                 Launch();
 
             double remaining = Time.deltaTime;
@@ -163,7 +209,7 @@ namespace OrbitHop
             UpdateView();
         }
 
-        private bool ReadPress()
+        private (bool space, Vector2? pointer) ReadPress()
         {
             var touch = Touchscreen.current?.primaryTouch;
             bool touchPressed = touch != null && touch.press.wasPressedThisFrame;
@@ -179,7 +225,8 @@ namespace OrbitHop
                 (mouse.position.ReadValue() - recentTouchPosition).sqrMagnitude < 48 * 48)
                 mousePressed = false;
 
-            return touchPressed || mousePressed || (Keyboard.current?.spaceKey.wasPressedThisFrame ?? false);
+            Vector2? pointer = touchPressed ? recentTouchPosition : mousePressed ? mouse.position.ReadValue() : null;
+            return (Keyboard.current?.spaceKey.wasPressedThisFrame ?? false, pointer);
         }
 
         private void Launch()
@@ -198,6 +245,10 @@ namespace OrbitHop
         {
             double frameEnd = flightTime + realTime * speed;
             double next = System.Math.Min(frameEnd, flightEnd);
+            foreach (StarGate gate in course.Gates)
+                if (!gate.Collected && flight.Crosses(gate.Center, gate.PickupRadius, flightTime, next))
+                    CollectGate(gate);
+
             RecordPeak(flight.Peak(next));
             flightTime = next;
             position = flight.Position(next);
@@ -206,7 +257,7 @@ namespace OrbitHop
 
             if (destination == null)
             {
-                EndRun(endsAtFallLine ? "FALL LINE CROSSED" : "OUT OF AIR");
+                EndRun(endsAtFallLine ? "画面下に落下" : "空中時間切れ");
                 return 0;
             }
 
@@ -227,14 +278,28 @@ namespace OrbitHop
             return remainder;
         }
 
+        private void CollectGate(StarGate gate)
+        {
+            gate.Collected = true;
+            gate.CollectedFlashUntil = Time.unscaledTime + OrbitView.GateFlashSeconds;
+            stars++;
+        }
+
         private void AdvanceOrbit(double realTime)
         {
             float travel = (float)(realTime * speed * (Turn / orbitPeriod));
             float distanceToTop = Mathf.Repeat((Mathf.PI / 2 - angle) * direction, Turn);
             if (distanceToTop <= travel)
                 RecordPeak(planet.Center.y + planet.Radius);
-            angle = Mathf.Repeat(angle + direction * travel, Turn);
+            float startAngle = angle;
+            Vector2 startPosition = position;
+            float sweep = direction * travel;
+            angle = Mathf.Repeat(startAngle + sweep, Turn);
             SetOrbitPose();
+
+            foreach (StarGate gate in course.Gates)
+                if (!gate.Collected && OrbitArc.Touches(planet, startAngle, sweep, startPosition, position, gate))
+                    CollectGate(gate);
             RecordPeak(position.y);
         }
 
@@ -248,6 +313,12 @@ namespace OrbitHop
         {
             highest = Mathf.Max(highest, peak);
             cameraY = Mathf.Max(cameraY, peak - cameraFollowOffset);
+            if (showBestLine && !beatDisplayedBest &&
+                Mathf.FloorToInt(highest - initialHeight) > Mathf.FloorToInt(previousBest))
+            {
+                beatDisplayedBest = true;
+                bestFlashUntil = Time.unscaledTime + BestFlashSeconds;
+            }
         }
 
         private float SpeedAtHeight(float height)
@@ -265,6 +336,7 @@ namespace OrbitHop
             if (highest - initialHeight > best)
             {
                 best = highest - initialHeight;
+                hadBest = true;
                 PlayerPrefs.SetFloat(BestKey, best);
                 PlayerPrefs.Save();
             }
@@ -277,11 +349,14 @@ namespace OrbitHop
             if (!airborne)
             {
                 course.Prune(cameraY - HalfHeight, planet);
-                course.Extend(cameraY + HalfHeight);
+                course.Extend(cameraY + HalfHeight, planet);
             }
             foreach (Planet item in course.Planets)
                 if (item.View == null)
                     item.View = view.CreatePlanet(item);
+
+            foreach (StarGate gate in course.Gates)
+                view.DrawGate(gate);
 
             bool showGuide = !airborne && endReason == null && jumpsLaunched < GuidedJumps;
             if (showGuide)
@@ -303,9 +378,11 @@ namespace OrbitHop
         {
             if (view == null || Event.current.type != EventType.Repaint)
                 return;
-            view.DrawHud(boardPixels, Screen.safeArea, highest - initialHeight, speed,
+            float? bestLine = showBestLine ? (cameraY + HalfHeight - (initialHeight + previousBest)) / (2 * HalfHeight) : null;
+            float bestFlash = Mathf.Clamp01((bestFlashUntil - Time.unscaledTime) / BestFlashSeconds);
+            view.DrawHud(boardPixels, Screen.safeArea, highest - initialHeight, speed, course.StarsEnabled ? stars : null,
                 airborne && endReason == null ? 1 - (float)(flightTime / airLimit) : -1,
-                showControls && jumpsLaunched < GuidedJumps, endReason, best);
+                showControls && jumpsLaunched < GuidedJumps, endReason, best, bestLine, previousBest, bestFlash);
         }
     }
 }
